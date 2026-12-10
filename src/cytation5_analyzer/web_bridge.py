@@ -48,7 +48,11 @@ def kinetics(mapping_json: str, options_json: str = "{}") -> str:
     result = summarize_kinetics(
         session["observations"],
         mapping,
+        channel=options.get("channel"),
+        signal=options.get("signal"),
         baseline=bool(options.get("baseline", False)),
+        target_order=options.get("target_order"),
+        crrna_order=options.get("crrna_order"),
     )
     return json.dumps(result, separators=(",", ":"))
 
@@ -61,7 +65,11 @@ def heatmap(mapping_json: str, options_json: str = "{}") -> str:
         session["observations"],
         mapping,
         float(options.get("time", 30)),
+        channel=options.get("channel"),
+        signal=options.get("signal"),
         baseline=bool(options.get("baseline", False)),
+        target_order=options.get("target_order"),
+        crrna_order=options.get("crrna_order"),
     )
     return json.dumps(result, separators=(",", ":"))
 
@@ -83,6 +91,11 @@ def _session_payload(session: dict[str, Any]) -> str:
             "mapping_name",
             "mapping_mode",
             "mapping",
+            "axis_kind",
+            "channels",
+            "signals",
+            "timepoints_by_channel",
+            "wells_by_channel",
             "timepoints",
             "report",
         )
@@ -92,5 +105,5 @@ def _session_payload(session: dict[str, Any]) -> str:
 
 def _require_session() -> dict[str, Any]:
     if _SESSION is None:
-        raise RuntimeError("Load a Cytation file or the demo first.")
+        raise RuntimeError("Load a measurement file or the demo first.")
     return _SESSION

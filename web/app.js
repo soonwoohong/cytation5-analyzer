@@ -189,7 +189,10 @@ const state = {
   heatmap: null,
   renderTimer: null,
   renderSequence: 0,
+  plotReady: false,
+  yAxisReset: 0,
   toastTimer: null,
+  labelOrders: { target_order: [], crrna_order: [] },
 };
 
 const byId = (id) => document.getElementById(id);
@@ -267,7 +270,22 @@ function bindEvents() {
 
   byId("analyze-button").addEventListener("click", analyzeFiles);
   byId("demo-button").addEventListener("click", loadDemo);
+  byId("channel-select").addEventListener("change", () => changeMeasurement());
+  byId("signal-select").addEventListener("change", () => changeMeasurement());
   byId("figure-title").addEventListener("input", scheduleRender);
+  byId("label-order-field").addEventListener("change", refreshLabelOrder);
+  byId("label-order-list").addEventListener("change", updateLabelOrderButtons);
+  byId("label-up").addEventListener("click", () => moveLabel(-1));
+  byId("label-down").addEventListener("click", () => moveLabel(1));
+  byId("label-reset").addEventListener("click", () => {
+    state.labelOrders[byId("label-order-field").value] = [];
+    renderCurrentView();
+  });
+  byId("y-max-auto").addEventListener("click", () => {
+    byId("y-max").value = "";
+    state.yAxisReset++;
+    scheduleRender();
+  });
 
   document.querySelectorAll(".view-tab").forEach((button) => {
     button.addEventListener("click", () => switchView(button.dataset.view));
@@ -399,12 +417,12 @@ async function analyzeFiles() {
     return;
   }
   if (!state.dataFile) {
-    setStatus("Choose a raw Cytation export.", "error");
+    setStatus("Choose a Cytation export or QuantStudio amplification CSV.", "error");
     return;
   }
 
   setBusy(true);
-  setStatus("Reading Cytation export");
+  setStatus("Reading fluorescence data");
   const dataPath = "/tmp/cytation-data";
   const mappingPath = state.mappingFile ? "/tmp/cytation-map" : "";
 
@@ -428,10 +446,11 @@ async function analyzeFiles() {
     );
     byId("figure-title").value = cleanFilename(state.dataFile.name);
     await adoptSession(payload);
+    const { mapped_wells: mapped, wells_found: measured } = payload.report;
     const mappingCopy = state.mappingFile
-      ? `${payload.report.mapped_wells} mapped wells`
-      : `${payload.report.wells_found} wells plotted by address`;
-    setStatus(`${mappingCopy} across ${payload.timepoints.length} time points`, "ready");
+      ? `${mapped} of ${measured} wells mapped`
+      : `${measured} wells plotted by address`;
+    setStatus(mappingCopy, "ready");
   } catch (error) {
     console.error(error);
     setStatus(readError(error), "error");
@@ -507,7 +526,8 @@ async function adoptSession(payload) {
   state.mapping = payload.mapping.map((item) => ({ ...item }));
   state.kinetics = null;
   state.heatmap = null;
-  populateTimepoints(payload.timepoints);
+  setSelectOptions("channel-select", payload.channels);
+  configureMeasurement();
   renderMappingTable();
   renderPlateLayout();
   updateAnalysisHeader();
@@ -515,23 +535,70 @@ async function adoptSession(payload) {
   await renderCurrentView();
 }
 
-function populateTimepoints(timepoints) {
+function setSelectOptions(id, values, preferred) {
+  const select = byId(id);
+  select.replaceChildren(...values.map((value) => new Option(value, value)));
+  if (values.includes(preferred)) select.value = preferred;
+}
+
+function measurementOptions() {
+  return {
+    channel: byId("channel-select").value,
+    signal: byId("signal-select").value,
+    baseline: byId("baseline-toggle").checked,
+  };
+}
+
+function hasCycles() {
+  return state.session?.axis_kind === "cycle";
+}
+
+function configureMeasurement(preferredSignal, preferredPoint) {
+  const session = state.session;
+  const channel = byId("channel-select").value;
+  const signalPoints = session.timepoints_by_channel[channel];
+  const signals = Object.keys(signalPoints);
+  setSelectOptions("signal-select", signals, preferredSignal);
+  const signal = byId("signal-select").value;
+  const showChannel = hasCycles() || session.channels.length > 1;
+  byId("measurement-controls").classList.toggle("hidden", !showChannel && signals.length === 1);
+  byId("channel-field").classList.toggle("hidden", !showChannel);
+  byId("signal-field").classList.toggle("hidden", !hasCycles() && signals.length === 1);
+  byId("heatmap-point-label").textContent = hasCycles() ? "Cycle" : "Elapsed time";
+  byId("metric-point-label").textContent = hasCycles() ? "Cycles" : "Time points";
+  populateTimepoints(signalPoints[signal], preferredPoint);
+}
+
+function changeMeasurement() {
+  configureMeasurement(byId("signal-select").value, Number(byId("heatmap-time").value));
+  state.kinetics = null;
+  state.heatmap = null;
+  updateAnalysisHeader();
+  updateExportAvailability();
+  renderCurrentView();
+}
+
+function populateTimepoints(timepoints, preferred) {
   const select = byId("heatmap-time");
   select.replaceChildren();
+  const target = Number.isFinite(preferred) ? preferred : hasCycles() ? timepoints.at(-1) : 30;
   let nearest = timepoints[0];
   for (const value of timepoints) {
-    if (Math.abs(value - 30) < Math.abs(nearest - 30)) {
+    if (Math.abs(value - target) < Math.abs(nearest - target)) {
       nearest = value;
     }
     const option = document.createElement("option");
     option.value = String(value);
-    option.textContent = formatMinutes(value);
+    option.textContent = formatPoint(value);
     select.append(option);
   }
   select.value = String(nearest);
 }
 
 function switchView(view, shouldRender = true) {
+  window.clearTimeout(state.renderTimer);
+  state.renderSequence += 1;
+  state.plotReady = false;
   state.view = view;
   byId("figure-workspace").dataset.view = view;
   document.querySelectorAll(".view-tab").forEach((button) => {
@@ -541,6 +608,7 @@ function switchView(view, shouldRender = true) {
     section.classList.toggle("hidden", section.dataset.controlView !== view);
   });
   const isPlotView = view === "kinetics" || view === "heatmap";
+  byId("label-order-controls").classList.toggle("hidden", !isPlotView);
   byId("figure-workspace").classList.toggle("hidden", !isPlotView);
   byId("plate-workspace").classList.toggle("hidden", view !== "plate");
   byId("mapping-workspace").classList.toggle("hidden", view !== "mapping");
@@ -567,6 +635,8 @@ function scheduleRender() {
     return;
   }
   window.clearTimeout(state.renderTimer);
+  state.plotReady = false;
+  updateExportAvailability();
   state.renderTimer = window.setTimeout(renderCurrentView, 140);
 }
 
@@ -580,51 +650,110 @@ async function renderCurrentView() {
     return;
   }
   const sequence = ++state.renderSequence;
+  state.plotReady = false;
+  updateExportAvailability();
   byId("plot-loading").classList.remove("hidden");
+  byId("plot-error").classList.add("hidden");
   await nextFrame();
+  if (sequence !== state.renderSequence) return;
 
   try {
     if (state.view === "kinetics") {
-      const options = { baseline: byId("baseline-toggle").checked };
+      const options = measurementOptions();
       const result = callPythonJson(
         "kinetics",
         JSON.stringify(state.mapping),
-        JSON.stringify(options),
+        JSON.stringify({ ...options, ...state.labelOrders }),
       );
       if (sequence !== state.renderSequence) {
         return;
       }
       state.kinetics = result;
-      renderKineticPlot(result);
+      await renderKineticPlot(result);
     } else {
       const options = {
-        baseline: byId("baseline-toggle").checked,
+        ...measurementOptions(),
         time: numberValue("heatmap-time", 30),
       };
       const result = callPythonJson(
         "heatmap",
         JSON.stringify(state.mapping),
-        JSON.stringify(options),
+        JSON.stringify({ ...options, ...state.labelOrders }),
       );
       if (sequence !== state.renderSequence) {
         return;
       }
       state.heatmap = result;
-      renderHeatmapPlot(result);
+      await renderHeatmapPlot(result);
     }
+    if (sequence !== state.renderSequence) return;
+    state.plotReady = true;
+    refreshLabelOrder();
     updateAnalysisHeader();
   } catch (error) {
+    if (sequence !== state.renderSequence) return;
     console.error(error);
-    setStatus(readError(error), "error");
+    state.kinetics = null;
+    state.heatmap = null;
+    Plotly.purge(byId("plot"));
+    refreshLabelOrder();
+    byId("plot-detail").textContent = "";
+    byId("note-primary").textContent = "";
+    byId("note-secondary").textContent = "";
+    byId("plot-error").textContent = readError(error);
+    byId("plot-error").classList.remove("hidden");
   } finally {
     if (sequence === state.renderSequence) {
+      updateExportAvailability();
       byId("plot-loading").classList.add("hidden");
     }
   }
 }
 
+function refreshLabelOrder() {
+  const field = byId("label-order-field").value;
+  const labels = state.view === "heatmap"
+    ? state.heatmap?.[field === "target_order" ? "targets" : "crrnas"]
+    : state.kinetics?.[field];
+  const list = byId("label-order-list");
+  const selected = list.value;
+  list.replaceChildren(...(labels || []).map((label) => new Option(label, label)));
+  list.selectedIndex = Math.max(0, (labels || []).indexOf(selected));
+  updateLabelOrderButtons();
+}
+
+function updateLabelOrderButtons() {
+  const list = byId("label-order-list");
+  byId("label-up").disabled = list.selectedIndex <= 0;
+  byId("label-down").disabled = list.selectedIndex < 0 || list.selectedIndex >= list.length - 1;
+  byId("label-reset").disabled = !state.labelOrders[byId("label-order-field").value].length;
+}
+
+function moveLabel(direction) {
+  const list = byId("label-order-list");
+  const index = list.selectedIndex;
+  const other = index + direction;
+  if (index < 0 || other < 0 || other >= list.length) return;
+
+  const field = byId("label-order-field").value;
+  const visible = [...list.options].map((option) => option.value);
+  const order = orderedUnique([...state.labelOrders[field], ...visible]);
+  const first = order.indexOf(visible[index]);
+  const second = order.indexOf(visible[other]);
+  [order[first], order[second]] = [order[second], order[first]];
+  state.labelOrders[field] = order;
+  list.insertBefore(list.options[Math.max(index, other)], list.options[Math.min(index, other)]);
+  list.selectedIndex = other;
+  updateLabelOrderButtons();
+  scheduleRender();
+}
+
 function kineticColorMap(targets, palette) {
-  const coloredTargets = targets.filter((target) => !isNtcSeries(target));
+  const plotted = new Set(targets);
+  const mapped = state.mapping.filter((item) => item.include).map((item) => item.target);
+  const coloredTargets = orderedUnique([...mapped, ...targets]).filter(
+    (target) => plotted.has(target) && !isNtcSeries(target),
+  );
   return new Map(
     coloredTargets.map((target, index) => [
       target,
@@ -697,6 +826,7 @@ function appendKineticSeriesTraces(traces, series, options) {
     mode: "lines",
     name: series.target,
     legendgroup: series.target,
+    legendrank: options.legendRank,
     showlegend: showLegend,
     line: { color, width: lineWidth, dash },
     error_y:
@@ -712,7 +842,8 @@ function appendKineticSeriesTraces(traces, series, options) {
         : undefined,
     hovertemplate:
       `<b>${escapeHtml(series.target)}</b><br>` +
-      "Time: %{x:g} min<br>Mean: %{y:,.1f} RFU<br>" +
+      (hasCycles() ? "Cycle: %{x:g}" : "Time: %{x:g} min") +
+      `<br>Mean: %{y:.5~g} ${escapeHtml(measurementOptions().signal)}<br>` +
       "SD: %{customdata[1]:,.1f}<br>n: %{customdata[0]}<extra></extra>",
   });
 
@@ -737,6 +868,7 @@ function renderKineticPlot(result) {
     `${Math.max(620, rows * 260 + 250)}px`,
   );
   const targets = result.target_order;
+  const legendRanks = new Map(targets.map((target, index) => [target, index]));
   const colors = kineticColorMap(targets, palette);
   const traces = [];
   const annotations = [];
@@ -751,11 +883,7 @@ function renderKineticPlot(result) {
   const legendPosition = compactViewport
     ? "bottom"
     : byId("legend-position").value;
-  const yMin = optionalNumber("y-min");
-  const yMax = optionalNumber("y-max");
-  const yRange = yMin !== null || yMax !== null
-    ? [yMin === null ? 0 : yMin, yMax === null ? inferYMaximum(result) : yMax]
-    : undefined;
+  const yLimits = kineticYLimits();
 
   result.panels.forEach((panel, panelIndex) => {
     const axisNumber = panelIndex + 1;
@@ -769,6 +897,7 @@ function renderKineticPlot(result) {
       legendSeen.add(series.target);
       anyUncertainty = appendKineticSeriesTraces(traces, series, {
         colors,
+        legendRank: legendRanks.get(series.target),
         errorMode,
         lineWidth,
         showLegend,
@@ -796,16 +925,14 @@ function renderKineticPlot(result) {
     });
   });
 
-  const yAxisLabel = byId("baseline-toggle").checked
-    ? "Δ fluorescence intensity (a.u.)"
-    : "Fluorescence intensity (a.u.)";
+  const yAxisLabel = fluorescenceLabel();
   annotations.push(
     {
       x: 0.5,
       y: -0.105,
       xref: "paper",
       yref: "paper",
-      text: "Time (min)",
+      text: hasCycles() ? "Cycle" : "Time (min)",
       showarrow: false,
       xanchor: "center",
       yanchor: "top",
@@ -874,6 +1001,7 @@ function renderKineticPlot(result) {
     hovermode: interactive ? "closest" : false,
     legend: {
       x: legendPosition === "bottom" ? 0.5 : 1.035,
+      traceorder: "normal",
       y: legendPosition === "bottom" ? -0.185 : 1,
       xanchor: legendPosition === "bottom" ? "center" : "left",
       yanchor: legendPosition === "bottom" ? "top" : "top",
@@ -886,7 +1014,7 @@ function renderKineticPlot(result) {
     },
     showlegend: legendPosition !== "hidden",
     font: { family: fontFamily, color: "#263237" },
-    uirevision: `${state.session.source_name}-kinetics`,
+    uirevision: measurementRevision("kinetics"),
   };
 
   result.panels.forEach((panel, panelIndex) => {
@@ -924,13 +1052,13 @@ function renderKineticPlot(result) {
       fixedrange: !interactive,
       automargin: true,
       matches: axisNumber === 1 ? undefined : "y",
-      range: yRange,
+      ...yLimits,
+      uirevision: JSON.stringify([layout.uirevision, yLimits, state.yAxisReset]),
     };
   });
 
-  Plotly.react(byId("plot"), traces, layout, plotConfig("kinetic_curves"));
   updatePanelExportOptions(result);
-  byId("plot-kicker").textContent = "Fluorescence intensity over time";
+  byId("plot-kicker").textContent = hasCycles() ? "Fluorescence by cycle" : "Fluorescence intensity over time";
   const includedWells = state.mapping.filter((item) => item.include).length;
   byId("plot-detail").textContent =
     !anyUncertainty && result.target_order.length === includedWells
@@ -944,6 +1072,7 @@ function renderKineticPlot(result) {
     `${result.panels.length} ${plural(result.panels.length, "crRNA panel")}`;
   byId("note-secondary").textContent =
     `${result.target_order.length} target series`;
+  return Plotly.react(byId("plot"), traces, layout, plotConfig("kinetic_curves"));
 }
 
 function renderHeatmapPlot(result) {
@@ -952,7 +1081,7 @@ function renderHeatmapPlot(result) {
   const titleAxisFont = baseFont + 2;
   const interactive = byId("interactive-toggle").checked;
   const annotationText = result.matrix.map((row) =>
-    row.map((value) => (value === null ? "" : formatCompact(value))),
+    row.map((value) => (value === null ? "" : hasCycles() ? Number(value.toPrecision(4)).toString() : formatCompact(value))),
   );
   const customdata = result.cells.map((row) =>
     row.map((cell) => [cell.n, cell.sd]),
@@ -970,13 +1099,11 @@ function renderHeatmapPlot(result) {
     zmax: optionalNumber("color-max"),
     hoverongaps: false,
     hovertemplate:
-      "<b>%{y}</b><br>Target: %{x}<br>Mean: %{z:,.1f} RFU" +
+      `<b>%{y}</b><br>Target: %{x}<br>Mean: %{z:.5~g} ${escapeHtml(measurementOptions().signal)}` +
       "<br>SD: %{customdata[1]:,.1f}<br>n: %{customdata[0]}<extra></extra>",
     colorbar: {
       title: {
-        text: byId("baseline-toggle").checked
-          ? "Δ fluorescence intensity (a.u.)"
-          : "Fluorescence intensity (a.u.)",
+        text: fluorescenceLabel(),
         side: "right",
         font: {
           family: fontFamily,
@@ -1015,6 +1142,9 @@ function renderHeatmapPlot(result) {
     plot_bgcolor: "#FFFFFF",
     hovermode: interactive ? "closest" : false,
     xaxis: {
+      type: "category",
+      categoryorder: "array",
+      categoryarray: result.targets,
       title: {
         text: "Target",
         font: {
@@ -1029,6 +1159,9 @@ function renderHeatmapPlot(result) {
       side: "bottom",
     },
     yaxis: {
+      type: "category",
+      categoryorder: "array",
+      categoryarray: result.crrnas,
       title: {
         text: "crRNA",
         font: {
@@ -1042,16 +1175,16 @@ function renderHeatmapPlot(result) {
       autorange: "reversed",
     },
     font: { family: fontFamily, color: "#263237" },
-    uirevision: `${state.session.source_name}-heatmap`,
+    uirevision: measurementRevision("heatmap"),
   };
 
-  Plotly.react(byId("plot"), [trace], layout, plotConfig("fluorescence_heatmap"));
   byId("plot-kicker").textContent = "Fluorescence intensity matrix";
-  byId("plot-detail").textContent = formatMinutes(result.selected_time);
+  byId("plot-detail").textContent = formatPoint(result.selected_time);
   byId("note-primary").textContent =
     `${result.crrnas.length} crRNAs × ${result.targets.length} targets`;
   byId("note-secondary").textContent =
-    `Nearest sampled time: ${formatMinutes(result.selected_time)}`;
+    hasCycles() ? measurementOptions().channel : `Sampled at ${formatPoint(result.selected_time)}`;
+  return Plotly.react(byId("plot"), [trace], layout, plotConfig("fluorescence_heatmap"));
 }
 
 function renderPlateLayout() {
@@ -1155,6 +1288,7 @@ function resolvePlateFormat() {
   if (selected === "96" || selected === "384") {
     return Number(selected);
   }
+  if (state.session?.report.plate_format) return state.session.report.plate_format;
   return state.mapping.some((item) => {
     const address = parseWellAddress(item.well);
     return address && (address.row >= 8 || address.column > 12);
@@ -1319,7 +1453,10 @@ function updateAnalysisHeader() {
   if (!state.session) {
     return;
   }
-  const active = state.mapping.filter((item) => item.include);
+  const { channel, signal } = measurementOptions();
+  const measured = new Set(state.session.wells_by_channel[channel][signal]);
+  const included = state.mapping.filter((item) => item.include);
+  const active = included.filter((item) => measured.has(item.well));
   const series = new Set(active.map((item) => `${item.crrna}\u0000${item.target}`));
   const panels = new Set(active.map((item) => item.crrna));
   byId("source-name").textContent = state.session.source_name;
@@ -1330,9 +1467,9 @@ function updateAnalysisHeader() {
   byId("metric-wells").textContent = String(active.length);
   byId("metric-series").textContent = String(series.size);
   byId("metric-panels").textContent = String(panels.size);
-  byId("metric-times").textContent = String(state.session.timepoints.length);
-  byId("mapping-count").textContent = String(active.length);
-  byId("included-wells").textContent = String(active.length);
+  byId("metric-times").textContent = String(byId("heatmap-time").options.length);
+  byId("mapping-count").textContent = String(included.length);
+  byId("included-wells").textContent = String(included.length);
 }
 
 function callPythonJson(functionName, ...args) {
@@ -1369,10 +1506,9 @@ function exportFigure(format) {
   ) {
     return;
   }
-  const filename = figureSlug(
-    figureTitle(),
+  const filename = measurementFilename(
     state.view === "heatmap"
-      ? `${formatTimeToken(numberValue("heatmap-time", 30))}min_heatmap`
+      ? heatmapSuffix(state.heatmap.selected_time)
       : "kinetic_curves",
   );
   const plot = byId("plot");
@@ -1389,9 +1525,9 @@ function updatePanelExportOptions(result) {
   const select = byId("panel-export-select");
   const previous = select.value;
   select.replaceChildren();
-  result.panels.forEach((panel, index) => {
+  result.panels.forEach((panel) => {
     const option = document.createElement("option");
-    option.value = String(index);
+    option.value = panel.crrna;
     option.textContent = panel.crrna;
     select.append(option);
   });
@@ -1405,8 +1541,8 @@ async function exportPanelFigure(format) {
   if (!state.session || !state.kinetics || state.view !== "kinetics") {
     return;
   }
-  const panelIndex = Number.parseInt(byId("panel-export-select").value, 10);
-  const panel = state.kinetics.panels[panelIndex];
+  const selected = byId("panel-export-select").value;
+  const panel = state.kinetics.panels.find((item) => item.crrna === selected);
   if (!panel || !["png", "svg"].includes(format)) {
     return;
   }
@@ -1452,10 +1588,7 @@ async function exportPanelFigure(format) {
     );
     await Plotly.downloadImage(exportPlot, {
       format,
-      filename: figureSlug(
-        figureTitle(),
-        `${panel.crrna}_kinetic_panel`,
-      ),
+      filename: measurementFilename(`${panel.crrna}_kinetic_panel`),
       width: 1600,
       height: 900,
       scale: format === "png" ? 2 : 1,
@@ -1481,9 +1614,7 @@ function standalonePanelLayout(panel) {
   const labels = panel.series.map((series) => series.target);
   const currentRange = byId("plot")._fullLayout?.yaxis?.range;
   const yRange = Array.isArray(currentRange) ? [...currentRange] : undefined;
-  const yAxisLabel = byId("baseline-toggle").checked
-    ? "Δ fluorescence intensity (a.u.)"
-    : "Fluorescence intensity (a.u.)";
+  const yAxisLabel = fluorescenceLabel();
 
   return {
     width: 1600,
@@ -1538,7 +1669,7 @@ function standalonePanelLayout(panel) {
       itemsizing: "constant",
       tracegroupgap: 4,
     },
-    xaxis: standalonePanelAxis("Time (min)", {
+    xaxis: standalonePanelAxis(hasCycles() ? "Cycle" : "Time (min)", {
       fontFamily,
       baseFont,
       titleAxisFont,
@@ -1603,11 +1734,11 @@ function exportCurrentCsv() {
   }
   const suffix =
     state.view === "heatmap"
-      ? `${formatTimeToken(result.selected_time)}min_heatmap`
+      ? heatmapSuffix(result.selected_time)
       : "kinetic_summary";
   downloadText(
     result.csv,
-    `${figureSlug(figureTitle(), suffix)}.csv`,
+    `${measurementFilename(suffix)}.csv`,
     "text/csv;charset=utf-8",
   );
 }
@@ -1627,7 +1758,8 @@ function downloadMapping() {
 }
 
 function saveSettings() {
-  const settings = {};
+  const { channel, signal } = measurementOptions();
+  const settings = { labelOrders: state.labelOrders, channel, signal };
   for (const id of SETTINGS_CONTROL_IDS) {
     const control = byId(id);
     settings[id] =
@@ -1682,6 +1814,16 @@ async function loadSettings(event) {
 }
 
 function applySettings(settings) {
+  if (state.session?.channels.includes(settings.channel)) {
+    byId("channel-select").value = settings.channel;
+    configureMeasurement(settings.signal, Number(byId("heatmap-time").value));
+  }
+  for (const field of Object.keys(state.labelOrders)) {
+    const labels = settings.labelOrders?.[field];
+    state.labelOrders[field] = Array.isArray(labels)
+      ? orderedUnique(labels.filter((label) => typeof label === "string"))
+      : [];
+  }
   for (const id of SETTINGS_CONTROL_IDS) {
     if (!(id in settings)) {
       continue;
@@ -1732,11 +1874,19 @@ function resetPlotAxes() {
     return;
   }
   const updates = {};
-  Object.keys(plot.layout).forEach((key) => {
-    if (/^[xy]axis\d*$/.test(key)) {
+  for (const key of Object.keys(plot.layout)) {
+    if (/^xaxis\d*$/.test(key)) {
       updates[`${key}.autorange`] = true;
+    } else if (/^yaxis\d*$/.test(key)) {
+      if (state.view === "kinetics") {
+        const limits = kineticYLimits();
+        if (limits.range) updates[`${key}.range`] = limits.range;
+        updates[`${key}.autorange`] = limits.autorange;
+      } else {
+        updates[`${key}.autorange`] = "reversed";
+      }
     }
-  });
+  }
   Plotly.relayout(plot, updates);
 }
 
@@ -1751,7 +1901,7 @@ function plotConfig(stem) {
     modeBarButtonsToRemove: ["lasso2d", "select2d"],
     toImageButtonOptions: {
       format: "svg",
-      filename: figureSlug(figureTitle(), stem),
+      filename: measurementFilename(state.view === "heatmap" ? heatmapSuffix(state.heatmap.selected_time) : stem),
     },
   };
 }
@@ -1767,10 +1917,10 @@ function updateResetZoomVisibility() {
 function updateExportAvailability() {
   const isPlotView = state.view === "kinetics" || state.view === "heatmap";
   const canExportPanel =
-    state.view === "kinetics" && Boolean(state.kinetics?.panels?.length);
-  byId("export-png").disabled = !state.session || !isPlotView;
-  byId("export-svg").disabled = !state.session || !isPlotView;
-  byId("export-csv").disabled = !state.session;
+    state.plotReady && state.view === "kinetics" && Boolean(state.kinetics?.panels?.length);
+  byId("export-png").disabled = !state.plotReady || !isPlotView;
+  byId("export-svg").disabled = !state.plotReady || !isPlotView;
+  byId("export-csv").disabled = !state.session || (isPlotView && !state.plotReady);
   byId("panel-export-controls").classList.toggle(
     "hidden",
     state.view !== "kinetics",
@@ -1780,16 +1930,12 @@ function updateExportAvailability() {
   byId("export-panel-svg").disabled = !canExportPanel;
 }
 
-function inferYMaximum(result) {
-  let maximum = 1;
-  for (const panel of result.panels) {
-    for (const series of panel.series) {
-      for (const point of series.points) {
-        maximum = Math.max(maximum, point.mean + point.sd);
-      }
-    }
-  }
-  return maximum * 1.04;
+function kineticYLimits() {
+  const min = optionalNumber("y-min");
+  const max = optionalNumber("y-max");
+  if (min === null && max === null) return { autorange: true };
+  const autorange = min === null ? "min" : max === null ? "max" : false;
+  return { autorange, range: [min, max] };
 }
 
 function setBusy(busy) {
@@ -1906,7 +2052,23 @@ function nextFrame() {
   return new Promise((resolve) => requestAnimationFrame(resolve));
 }
 
-function formatMinutes(value) {
+function fluorescenceLabel() {
+  const { channel, signal, baseline } = measurementOptions();
+  if (hasCycles()) {
+    const change = baseline ? " change from first cycle" : "";
+    return `${signal}${change} (${escapeHtml(channel)})`;
+  }
+  const label = baseline ? "Δ fluorescence intensity (a.u.)" : "Fluorescence intensity (a.u.)";
+  return state.session.channels.length > 1 ? `${label} · ${escapeHtml(channel)}` : label;
+}
+
+function measurementRevision(view) {
+  const { channel, signal, baseline } = measurementOptions();
+  return JSON.stringify([state.session.source_name, view, channel, signal, baseline]);
+}
+
+function formatPoint(value) {
+  if (hasCycles()) return `Cycle ${value}`;
   return `${Number.isInteger(value) ? value : Number(value).toFixed(1)} min`;
 }
 
@@ -1921,8 +2083,8 @@ function formatCompact(value) {
   return Math.round(value).toString();
 }
 
-function formatTimeToken(value) {
-  return String(value).replace(".", "p");
+function heatmapSuffix(value) {
+  return hasCycles() ? `cycle_${value}_heatmap` : `${String(value).replace(".", "p")}min_heatmap`;
 }
 
 function formatFileSize(bytes) {
@@ -1947,6 +2109,14 @@ function figureSlug(title, suffix) {
       .replace(/[^a-z0-9]+/g, "_")
       .replace(/^_+|_+$/g, "") || "cytation5";
   return `${stem}_${suffix}`;
+}
+
+function measurementFilename(suffix) {
+  const { channel, signal } = measurementOptions();
+  const titleParts = [figureTitle()];
+  if (hasCycles() || state.session.channels.length > 1) titleParts.push(channel);
+  if (hasCycles()) titleParts.push(signal);
+  return figureSlug(titleParts.join(" "), suffix);
 }
 
 function plural(count, singular) {

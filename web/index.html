@@ -5,7 +5,7 @@
     <meta name="viewport" content="width=device-width, initial-scale=1" />
     <meta
       name="description"
-      content="Python-powered Cytation5 kinetic curves and fluorescence heatmaps in your browser."
+      content="Plot Cytation5 and QuantStudio qPCR fluorescence curves and heatmaps in your browser."
     />
     <meta name="theme-color" content="#f7f9f8" />
     <meta property="og:title" content="Cytation5 Analyzer" />
@@ -44,7 +44,7 @@
         </span>
         <div>
           <h1>Cytation5 Analyzer</h1>
-          <p>Python-powered plate-reader analysis</p>
+          <p>Cytation5 and QuantStudio qPCR analysis</p>
         </div>
       </div>
       <div class="header-actions">
@@ -77,7 +77,7 @@
           </div>
 
           <label class="file-field">
-            <span class="field-label">Cytation export</span>
+            <span class="field-label">Cytation export or qPCR amplification data</span>
             <span class="file-drop" id="data-drop">
               <span class="file-icon"><i data-lucide="upload"></i></span>
               <span class="file-copy">
@@ -125,6 +125,16 @@
             <span class="status-dot"></span>
             <span id="status-copy">Preparing analysis engine</span>
           </div>
+          <div id="measurement-controls" class="field-row two hidden">
+            <label class="field" id="channel-field">
+              <span>Channel</span>
+              <select id="channel-select"></select>
+            </label>
+            <label class="field" id="signal-field">
+              <span>Signal</span>
+              <select id="signal-select"></select>
+            </label>
+          </div>
         </section>
 
         <section class="control-section">
@@ -165,14 +175,18 @@
               </label>
               <label class="field">
                 <span>Y minimum</span>
-                <input id="y-min" type="number" placeholder="Auto" />
+                <input id="y-min" type="number" step="any" placeholder="Auto" />
               </label>
             </div>
 
-            <label class="field">
-              <span>Y maximum</span>
-              <input id="y-max" type="number" placeholder="Auto" />
-            </label>
+            <div class="field">
+              <label for="y-max">Y maximum</label>
+              <div class="axis-limit-row">
+                <input id="y-max" type="number" step="any" placeholder="Auto" />
+                <button class="button tertiary" id="y-max-auto" type="button"
+                  aria-label="Set Y maximum to Auto">Auto</button>
+              </div>
+            </div>
 
             <div class="field-row two">
               <label class="field">
@@ -251,7 +265,7 @@
 
           <div class="view-controls hidden" data-control-view="heatmap">
             <label class="field">
-              <span>Elapsed time</span>
+              <span id="heatmap-point-label">Elapsed time</span>
               <select id="heatmap-time"></select>
             </label>
 
@@ -291,7 +305,7 @@
             <label class="toggle-field">
               <span>
                 <strong>Cell values</strong>
-                <small>Show mean RFU</small>
+                <small>Show the mean for each cell</small>
               </span>
               <input id="annotation-toggle" type="checkbox" />
             </label>
@@ -317,10 +331,30 @@
             </div>
           </div>
 
+          <details id="label-order-controls" class="label-order-controls">
+            <summary>Label order</summary>
+            <label class="field">
+              <span>Arrange</span>
+              <select id="label-order-field">
+                <option value="target_order">Targets (legend and columns)</option>
+                <option value="crrna_order">crRNAs (panels and rows)</option>
+              </select>
+            </label>
+            <label class="field">
+              <span>Display order</span>
+              <select id="label-order-list" size="5"></select>
+            </label>
+            <div class="label-order-actions">
+              <button type="button" class="button secondary" id="label-up">Move up</button>
+              <button type="button" class="button secondary" id="label-down">Move down</button>
+              <button type="button" class="button tertiary" id="label-reset" title="Restore plate-map order for these labels">Reset</button>
+            </div>
+          </details>
+
           <label class="toggle-field" id="baseline-control">
             <span>
               <strong>Baseline subtraction</strong>
-              <small>Subtract each well at t = 0</small>
+              <small>Subtract each well’s first reading</small>
             </span>
             <input id="baseline-toggle" type="checkbox" />
           </label>
@@ -417,7 +451,7 @@
             <div class="metric"><strong id="metric-wells">48</strong><span>Wells</span></div>
             <div class="metric"><strong id="metric-series">24</strong><span>Series</span></div>
             <div class="metric"><strong id="metric-panels">3</strong><span>Panels</span></div>
-            <div class="metric"><strong id="metric-times">9</strong><span>Time points</span></div>
+            <div class="metric"><strong id="metric-times">9</strong><span id="metric-point-label">Time points</span></div>
           </div>
         </section>
 
@@ -458,7 +492,8 @@
             </button>
           </div>
           <div class="plot-stage">
-            <div id="plot" role="img" aria-label="Cytation5 analysis figure"></div>
+            <div id="plot" role="img" aria-label="Fluorescence analysis figure"></div>
+            <div class="plot-loading hidden" id="plot-error" role="status"></div>
             <div class="plot-loading hidden" id="plot-loading" role="status">
               <i data-lucide="loader-circle"></i>
               <span>Updating figure</span>

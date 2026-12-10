@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import csv
 import io
 import unittest
 import zipfile
@@ -86,6 +87,35 @@ class CytationCoreTests(unittest.TestCase):
         self.assertEqual(mapping[0]["well"], "A1")
         self.assertEqual(mapping[0]["target"], "Target 1")
         self.assertEqual(mapping[0]["crrna"], "Guide 1")
+
+    def test_manual_orders_preserve_sparse_groups_and_csv_values(self) -> None:
+        mapping = b"well,target,crRNA\nA1,X,A\nA2,X,A\nB1,Y,A\nB2,X,B\n"
+        analysis = analyze_upload(RAW_CSV, "raw.csv", mapping, "map.csv")
+        args = (analysis["observations"], analysis["mapping"])
+        order = {"target_order": ["Y", "unknown", "Y"], "crrna_order": ["B"]}
+
+        kinetics = summarize_kinetics(*args, **order)
+        self.assertEqual(kinetics["crrna_order"], ["B", "A"])
+        self.assertEqual(kinetics["target_order"], ["Y", "X"])
+        panels = [
+            [series["target"] for series in panel["series"]]
+            for panel in kinetics["panels"]
+        ]
+        self.assertEqual(panels, [["X"], ["Y", "X"]])
+        groups = [
+            (row["crRNA"], row["target"])
+            for row in csv.DictReader(io.StringIO(kinetics["csv"]))
+        ]
+        self.assertEqual(
+            list(dict.fromkeys(groups)), [("B", "X"), ("A", "Y"), ("A", "X")]
+        )
+
+        heatmap = build_heatmap(*args, 5, **order)
+        self.assertEqual(heatmap["matrix"], [[None, 440], [400, 1200]])
+        cells = heatmap["cells"]
+        self.assertEqual((cells[1][1]["target"], cells[1][1]["n"]), ("X", 2))
+        rows = list(csv.reader(io.StringIO(heatmap["csv"])))
+        self.assertEqual(rows[:2], [["crRNA", "Y", "X"], ["B", "", "440.0"]])
 
     def test_manual_mapping_merge(self) -> None:
         analysis = analyze_upload(RAW_CSV, "raw.csv")

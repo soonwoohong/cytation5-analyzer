@@ -452,6 +452,7 @@ textarea:focus-visible,
 }
 
 .field > span:first-child,
+.field > label:first-child,
 .range-field > span:first-child {
   display: flex;
   align-items: center;
@@ -500,6 +501,39 @@ textarea:focus-visible,
 
 .field-row.two {
   grid-template-columns: 1fr 1fr;
+}
+
+.axis-limit-row {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+  gap: 6px;
+}
+
+.label-order-controls {
+  margin-top: 14px;
+  color: var(--ink-soft);
+  font-size: 11px;
+}
+
+.label-order-controls summary {
+  cursor: pointer;
+  font-weight: 680;
+}
+
+.label-order-controls select[size] {
+  height: auto;
+  padding: 4px;
+}
+
+.label-order-controls select[size] option {
+  padding: 2px 4px;
+}
+
+.label-order-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 5px;
+  margin-top: 6px;
 }
 
 .font-grid {

@@ -1,7 +1,7 @@
 # Cytation5 Analyzer
 
-A Python-powered browser application for Cytation5 kinetic fluorescence
-curves, target-by-crRNA heatmaps, and editable 96- or 384-well mappings.
+A browser application for Cytation5 kinetic curves, QuantStudio qPCR
+amplification curves, and target-by-crRNA heatmaps on 96- and 384-well plates.
 
 [Open the GitHub Pages application](https://soonwoohong.github.io/cytation5-analyzer/)
 
@@ -11,6 +11,15 @@ upload or store experimental data.
 ## Analysis Workflow
 
 - Import a raw Cytation5 `.xlsx`, `.xlsm`, `.csv`, `.tsv`, or `.txt` export.
+- For QuantStudio, import the **Amplification Data** CSV. The analyzer reads
+  the well address from **Well Position** and the x-axis from **Cycle Number**.
+  In exports that identify dyes under **Target**, that field supplies the
+  channel. The plate map supplies the experimental target and crRNA labels.
+  Rows marked **Omit** are excluded.
+- Use **Channel** to switch between reads. For qPCR, choose **Rn** or **dRn**
+  under **Signal**. The analyzer uses the instrument's exported values and
+  defaults to Rn when available. Optional per-well baseline subtraction
+  subtracts the first available value of the selected signal.
 - Optionally import a grid-style or flat plate map.
 - Plot every detected well by its plate address when no map is supplied.
 - Edit well, target, crRNA, replicate, and inclusion fields in the plate-map
@@ -19,9 +28,12 @@ upload or store experimental data.
   bars, or no error display.
 - Apply per-well baseline subtraction and customize line width, line style,
   panel count, legend placement, axes, typography, and publication palettes.
+- Click **Auto** beside **Y maximum** to restore automatic scaling. Under
+  **Figure → Label order**, move targets or crRNAs up and down to set the
+  order in figures and CSVs. **Reset** restores plate-map order.
 - Automatically render targets containing `NTC` as dashed black lines, with a
   configurable NTC color.
-- Generate mean-RFU heatmaps at any sampled elapsed time with ten palettes,
+- Generate mean-signal heatmaps at any sampled time or cycle with ten palettes,
   reversible scales, optional annotations, and manual color limits.
 - Inspect mappings as editable tables or visual 96/384-well plate layouts.
 - Export 16:9 figures as PNG or SVG, save any crRNA panel as a standalone
