@@ -193,6 +193,7 @@ const state = {
   yAxisReset: 0,
   toastTimer: null,
   labelOrders: { target_order: [], crrna_order: [] },
+  ntcTarget: null, // null detects controls automatically; an empty string disables NTC styling.
 };
 
 const byId = (id) => document.getElementById(id);
@@ -273,6 +274,11 @@ function bindEvents() {
   byId("channel-select").addEventListener("change", () => changeMeasurement());
   byId("signal-select").addEventListener("change", () => changeMeasurement());
   byId("figure-title").addEventListener("input", scheduleRender);
+  byId("ntc-target").addEventListener("change", (event) => {
+    const select = event.currentTarget;
+    state.ntcTarget = select.selectedIndex === 0 ? null : select.value;
+    scheduleRender();
+  });
   byId("label-order-field").addEventListener("change", refreshLabelOrder);
   byId("label-order-list").addEventListener("change", updateLabelOrderButtons);
   byId("label-up").addEventListener("click", () => moveLabel(-1));
@@ -523,6 +529,7 @@ async function loadDemo() {
 
 async function adoptSession(payload) {
   state.session = payload;
+  state.ntcTarget = null;
   state.mapping = payload.mapping.map((item) => ({ ...item }));
   state.kinetics = null;
   state.heatmap = null;
@@ -669,6 +676,7 @@ async function renderCurrentView() {
         return;
       }
       state.kinetics = result;
+      updateNtcOptions(result.target_order);
       await renderKineticPlot(result);
     } else {
       const options = {
@@ -696,6 +704,7 @@ async function renderCurrentView() {
     state.kinetics = null;
     state.heatmap = null;
     Plotly.purge(byId("plot"));
+    updateNtcOptions([]);
     refreshLabelOrder();
     byId("plot-detail").textContent = "";
     byId("note-primary").textContent = "";
@@ -746,6 +755,30 @@ function moveLabel(direction) {
   list.selectedIndex = other;
   updateLabelOrderButtons();
   scheduleRender();
+}
+
+function updateNtcOptions(targets) {
+  const select = byId("ntc-target");
+  const matches = targets.filter(matchesNtcLabel);
+  const autoLabel = matches.length ? `Auto (${matches.join(", ")})` : "Auto (none detected)";
+  select.replaceChildren(
+    new Option(autoLabel, "auto"),
+    new Option("No NTC", ""),
+    ...targets.map((target) => new Option(target, target)),
+  );
+  select.disabled = targets.length === 0;
+  if (state.ntcTarget === null) return;
+
+  // Keep a manual choice when another channel temporarily hides that target.
+  const index = targets.indexOf(state.ntcTarget);
+  if (state.ntcTarget && index < 0) {
+    const unavailable = new Option(`${state.ntcTarget} (not plotted)`, state.ntcTarget);
+    unavailable.disabled = true;
+    select.add(unavailable);
+    unavailable.selected = true;
+    return;
+  }
+  select.selectedIndex = state.ntcTarget === "" ? 1 : index + 2;
 }
 
 function kineticColorMap(targets, palette) {
@@ -1759,7 +1792,7 @@ function downloadMapping() {
 
 function saveSettings() {
   const { channel, signal } = measurementOptions();
-  const settings = { labelOrders: state.labelOrders, channel, signal };
+  const settings = { labelOrders: state.labelOrders, ntcTarget: state.ntcTarget, channel, signal };
   for (const id of SETTINGS_CONTROL_IDS) {
     const control = byId(id);
     settings[id] =
@@ -1814,6 +1847,7 @@ async function loadSettings(event) {
 }
 
 function applySettings(settings) {
+  state.ntcTarget = typeof settings.ntcTarget === "string" ? settings.ntcTarget : null;
   if (state.session?.channels.includes(settings.channel)) {
     byId("channel-select").value = settings.channel;
     configureMeasurement(settings.signal, Number(byId("heatmap-time").value));
@@ -2014,8 +2048,12 @@ function seriesLineDash(label) {
   return isNtcSeries(label) ? "dash" : "solid";
 }
 
+function matchesNtcLabel(label) {
+  return /(^|[^a-z0-9])ntc\d*([^a-z0-9]|$)/i.test(label);
+}
+
 function isNtcSeries(label) {
-  return /(^|[^a-z0-9])ntc([^a-z0-9]|$)/i.test(String(label));
+  return state.ntcTarget === null ? matchesNtcLabel(label) : state.ntcTarget === label;
 }
 
 function normalizeHexColor(value, fallback) {

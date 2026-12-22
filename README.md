@@ -36,8 +36,11 @@ upload or store experimental data.
 - Click **Auto** beside **Y maximum** to restore automatic scaling. Under
   **Figure → Label order**, move targets or crRNAs up and down to set the
   order in figures and CSVs. **Reset** restores plate-map order.
-- Automatically render targets containing `NTC` as dashed black lines, with a
-  configurable NTC color.
+- In **Kinetic curves → Figure → NTC target**, choose a target to style as
+  the no-template control across all panels, or choose **No NTC** to turn
+  off control styling. **Auto** detects labels such as `NTC` and `NTC2`.
+  The NTC color defaults to black and the Auto line style uses dashes.
+  Figure settings save this choice. Each new analysis starts on Auto.
 - Generate mean-signal heatmaps at any sampled time or cycle with ten palettes,
   reversible scales, optional annotations, and manual color limits.
 - Inspect mappings as editable tables or visual 96/384-well plate layouts.
