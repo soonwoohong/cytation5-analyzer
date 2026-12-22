@@ -11,6 +11,11 @@ upload or store experimental data.
 ## Analysis Workflow
 
 - Import a raw Cytation5 `.xlsx`, `.xlsm`, `.csv`, `.tsv`, or `.txt` export.
+  Gen5 kinetic CSVs can be tab-delimited and omit well names. For a
+  single read channel, keep the instrument metadata, time, temperature and
+  all 96 or 384 well positions, including empty fields. The analyzer reads
+  positions in plate order (A1 across row A, then B1 across row B).
+  For multiple channels, include the channel and well headers.
 - For QuantStudio, import the **Amplification Data** CSV. The analyzer reads
   the well address from **Well Position** and the x-axis from **Cycle Number**.
   In exports that identify dyes under **Target**, that field supplies the

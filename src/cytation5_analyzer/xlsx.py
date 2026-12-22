@@ -33,23 +33,33 @@ def read_tabular_file(data: bytes, filename: str) -> list[dict[str, Any]]:
 
 def _read_delimited(data: bytes, filename: str) -> list[list[Any]]:
     text = _decode_text(data)
-    if filename.endswith(".tsv"):
+    # Gen5 saves tab-separated tables as .csv. Its metadata has a different
+    # width than the kinetic table and often contains commas in the values.
+    if filename.endswith(".tsv") or re.search(
+        r"^(?:Software Version|Reader Type:?|Plate Type|Time)\t", text, re.I | re.M
+    ):
         dialect: csv.Dialect | type[csv.excel_tab] = csv.excel_tab
     else:
         try:
             dialect = csv.Sniffer().sniff(text[:8192], delimiters=",\t;")
         except csv.Error:
             dialect = csv.excel
-    return [list(row) for row in csv.reader(io.StringIO(text), dialect)]
+    return list(csv.reader(io.StringIO(text, newline=""), dialect))
 
 
 def _decode_text(data: bytes) -> str:
-    for encoding in ("utf-8-sig", "utf-16", "cp1252"):
-        try:
-            return data.decode(encoding)
-        except UnicodeDecodeError:
-            continue
-    return data.decode("utf-8", errors="replace")
+    if data.startswith((b"\xff\xfe", b"\xfe\xff")):
+        return data.decode("utf-16")
+    if len(data) >= 4 and data[1] == data[3] == 0:
+        return data.decode("utf-16-le")
+    if len(data) >= 4 and data[0] == data[2] == 0:
+        return data.decode("utf-16-be")
+    try:
+        return data.decode("utf-8-sig")
+    except UnicodeDecodeError:
+        # A Windows degree sign can otherwise make an even-length export
+        # look like valid UTF-16 despite having no Unicode byte-order mark.
+        return data.decode("cp1252", errors="replace")
 
 
 def _read_xlsx(data: bytes) -> list[dict[str, Any]]:

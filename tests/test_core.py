@@ -38,6 +38,47 @@ crRNA: Guide 1"
 
 
 class CytationCoreTests(unittest.TestCase):
+    def test_gen5_tab_delimited_csv_preserves_empty_positions_and_replicates(self) -> None:
+        rows = [
+            "Software Version\t3.10",
+            "Time\t4:39:40 PM",
+            "Plate Type\tGreiner 384 Black",
+            "Set Temperature\tSetpoint 37°C, Gradient 0 °C",
+            "Start Kinetic\tRuntime 0:05:00, Interval 0:05:00, 2 Reads",
+            "    Read\tFAM",
+            "End Kinetic\t",
+            "",
+        ]
+        for timestamp, a1, b1 in [("0:00:06", "10", "20"), ("0:05:06", "30", "50")]:
+            wells = [""] * 384
+            wells[0], wells[1], wells[24], wells[-1] = a1, "0", b1, "70"
+            rows.append("\t".join([timestamp, "37.0", *wells]))
+        raw = "\r\n".join(rows).encode("cp1252")
+        # An even byte count must not make a Windows export look like UTF-16.
+        if len(raw) % 2:
+            raw += b"\n"
+        grid = b'384 maps,1\nA,"target: X\ncrRNA: Y"\nB,"target: X\ncrRNA: Y"\n'
+        analysis = analyze_upload(raw, "gen5.csv", grid, "map.csv")
+        self.assertEqual(analysis["report"]["plate_format"], 384)
+        self.assertEqual(analysis["report"]["unmapped_raw_wells"], ["A2", "P24"])
+        self.assertEqual(analysis["channels"], ["FAM"])
+        self.assertEqual(analysis["timepoints"], [0, 5])
+        self.assertEqual(analysis["observations"][0]["time_seconds"], 6)
+        args = (analysis["observations"], analysis["mapping"])
+        self.assertEqual(build_heatmap(*args, 5)["matrix"], [[40]])
+        self.assertEqual(build_heatmap(*args, 5, baseline=True)["matrix"], [[25]])
+
+    def test_gen5_96_well_csv_and_truncated_row(self) -> None:
+        metadata = b"Plate Type,96 wells\nRead,Green\nEnd Kinetic,\n"
+        values = [b""] * 96
+        values[12] = b"42"
+        row = b"0:00:00,37," + b",".join(values)
+        analysis = analyze_upload(metadata + row, "instrument.csv")
+        self.assertEqual(analysis["report"]["plate_format"], 96)
+        self.assertEqual(analysis["observations"][0]["well"], "B1")
+        with self.assertRaisesRegex(ValueError, "well columns"):
+            analyze_upload(metadata + row + b"\n" + row[:-1], "instrument.csv")
+
     def test_optional_mapping_uses_well_addresses(self) -> None:
         analysis = analyze_upload(RAW_CSV, "raw.csv")
 

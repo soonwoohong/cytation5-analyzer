@@ -204,11 +204,17 @@ def _parse_cytation_sheets(
     duplicate_sheets: list[str] = []
     fingerprints: set[str] = set()
     sheets_read: list[str] = []
+    plate_format = None
 
     for sheet in sheets:
         name = str(sheet["name"])
         sheets_read.append(name)
         parsed = _parse_cytation_sheet(sheet["rows"], source_name, name)
+        if not parsed and source_name.lower().endswith((".csv", ".tsv", ".txt")):
+            table = _gen5_kinetic_table(sheet["rows"])
+            if table:
+                rows, plate_format = table
+                parsed = _parse_cytation_sheet(rows, source_name, name)
         if not parsed:
             continue
         fingerprint = _fingerprint_observations(parsed)
@@ -220,7 +226,8 @@ def _parse_cytation_sheets(
 
     if not observations:
         raise ValueError(
-            "Use a Cytation export with Time and well columns, or a QuantStudio "
+            "Use a Cytation export with Time and well columns, a Gen5 full-plate "
+            "kinetic export, or a QuantStudio "
             "amplification export with Well Position, Cycle Number, Target and Rn or dRn."
         )
 
@@ -247,6 +254,8 @@ def _parse_cytation_sheets(
         "wells_found": len(wells),
         "timepoints_found": len(timepoints),
     }
+    if plate_format:
+        report["plate_format"] = plate_format
     return observations, report
 
 
@@ -588,6 +597,47 @@ def mapping_to_csv(mapping: list[dict[str, Any]]) -> str:
     return output.getvalue()
 
 
+def _gen5_kinetic_table(rows: list[list[Any]]) -> tuple[list[list[Any]], int] | None:
+    """Restore the omitted header in a Gen5 full-plate kinetic text export."""
+    plate_type = ""
+    reads = []
+    for index, row in enumerate(rows):
+        key = normalize_header(_get(row, 0))
+        if key == "plate_type":
+            plate_type = clean_text(_get(row, 1))
+        elif key == "read":
+            reads.append(clean_text(_get(row, 1)))
+        elif key == "end_kinetic":
+            break
+    else:
+        return None
+
+    if not plate_type or not reads:
+        return None
+    data = [row for row in rows[index + 1 :] if any(row)]
+    if not data or not TIME_RE.fullmatch(clean_text(data[0][0])):
+        return None
+
+    # Time and temperature precede every plate position, including blanks.
+    # Inferring the layout from just the occupied wells would shift later rows.
+    size = re.search(r"\b(96|384)\b", plate_type)
+    plate_format = int(size[1]) if size else len(data[0]) - 2
+    if plate_format not in (96, 384) or any(len(row) != plate_format + 2 for row in data):
+        raise ValueError(
+            "Expected time, temperature and all 96 or 384 Gen5 well columns. "
+            "Keep empty well columns or export with well names."
+        )
+    if len(reads) != 1:
+        raise ValueError("For multiple Gen5 reads, export with channel and well headers.")
+    if any(not TIME_RE.fullmatch(clean_text(row[0])) for row in data):
+        raise ValueError("Expected a timestamp at the start of every Gen5 kinetic row.")
+
+    width = 24 if plate_format == 384 else 12
+    wells = [well_from_index(i, width) for i in range(plate_format)]
+    header = ["Time", "Temperature", *wells]
+    return [["Read", reads[0]], header, *data], plate_format
+
+
 def _parse_cytation_sheet(
     rows: list[list[Any]], source_file: str, sheet: str
 ) -> list[dict[str, Any]]:
@@ -599,12 +649,14 @@ def _parse_cytation_sheet(
             (index for index, value in enumerate(header) if value.lower() == "time"),
             -1,
         )
+        if time_column < 0:
+            continue
         well_columns = [
             (index, normalize_well(value))
             for index, value in enumerate(header)
             if WELL_RE.fullmatch(normalize_well(value))
         ]
-        if time_column < 0 or not well_columns:
+        if not well_columns:
             continue
 
         block += 1
@@ -983,8 +1035,8 @@ def well_sort_key(well: str) -> tuple[int, int, str]:
     return (ord(match.group(1).upper()) - ord("A"), int(match.group(2)), well)
 
 
-def well_from_index(index: int) -> str:
-    return f"{chr(ord('A') + index // 12)}{index % 12 + 1}"
+def well_from_index(index: int, columns: int = 12) -> str:
+    return f"{chr(ord('A') + index // columns)}{index % columns + 1}"
 
 
 def _fingerprint_observations(items: list[dict[str, Any]]) -> str:
